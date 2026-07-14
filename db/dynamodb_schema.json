@@ -1,0 +1,93 @@
+{
+  "TableName": "TelemetryEvents",
+  "KeySchema": [
+    {
+      "AttributeName": "PK",
+      "KeyType": "HASH"
+    },
+    {
+      "AttributeName": "SK",
+      "KeyType": "RANGE"
+    }
+  ],
+  "AttributeDefinitions": [
+    {
+      "AttributeName": "PK",
+      "AttributeType": "S"
+    },
+    {
+      "AttributeName": "SK",
+      "AttributeType": "S"
+    },
+    {
+      "AttributeName": "GSI1PK",
+      "AttributeType": "S"
+    },
+    {
+      "AttributeName": "GSI1SK",
+      "AttributeType": "S"
+    }
+  ],
+  "BillingMode": "PAY_PER_REQUEST",
+  "GlobalSecondaryIndexes": [
+    {
+      "IndexName": "GSI1",
+      "KeySchema": [
+        {
+          "AttributeName": "GSI1PK",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "GSI1SK",
+          "KeyType": "RANGE"
+        }
+      ],
+      "Projection": {
+        "ProjectionType": "ALL"
+      }
+    }
+  ],
+  "TimeToLiveSpecification": {
+    "AttributeName": "TTL",
+    "Enabled": true
+  },
+  "DesignMetadata": {
+    "AccessPatterns": {
+      "AP_01_GetUserEventsChronological": {
+        "Description": "Fetch events for a single user sorted by time.",
+        "Operation": "Query",
+        "Parameters": {
+          "KeyConditionExpression": "PK = :pk AND SK BEGINS_WITH(:prefix)",
+          "ExpressionAttributeValues": {
+            ":pk": "USER#<userId>",
+            ":prefix": "EVENT#"
+          }
+        }
+      },
+      "AP_02_GetEventsByTypeInTimeRange": {
+        "Description": "Fetch events of a specific type (e.g., 'purchase') within a time range, using write-sharding.",
+        "Operation": "Query (Scatter-Gather across shards)",
+        "Parameters": {
+          "IndexName": "GSI1",
+          "KeyConditionExpression": "GSI1PK = :gsi1pk AND GSI1SK BETWEEN(:start_ts, :end_ts)",
+          "ExpressionAttributeValues": {
+            ":gsi1pk": "TYPE#<eventType>#SHARD#<0-9>",
+            ":start_ts": "<timestamp>#",
+            ":end_ts": "<timestamp>#\uFFFF"
+          }
+        }
+      }
+    },
+    "WriteShardingStrategy": {
+      "Problem": "DynamoDB partitions have a hard limit of 1000 write capacity units (WCU) per second. If a specific event type (e.g., 'click') experiences a sudden spike, querying it via a simple partition key like 'TYPE#click' will create a hot partition and cause throttle errors.",
+      "Solution": "Append a randomized/hashed bucket suffix to the GSI partition key at write time: GSI1PK = 'TYPE#' + eventType + '#SHARD#' + (hash(eventId) % 10). To query events of this type across a timeframe, query all 10 shards in parallel (Scatter-Gather) in Go and merge/sort the results in memory."
+    },
+    "DataMapping": {
+      "PK": "USER#<userId> (e.g., USER#usr_8f3d9a)",
+      "SK": "EVENT#<timestamp>#<eventId> (e.g., EVENT#1781222400000#evt_9a8b7c)",
+      "GSI1PK": "TYPE#<eventType>#SHARD#<0-9> (e.g., TYPE#click#SHARD#4)",
+      "GSI1SK": "<timestamp>#<eventId> (e.g., 1781222400000#evt_9a8b7c)",
+      "TTL": "Unix epoch timestamp in seconds for automated table partition pruning (e.g., 90 days expiration)."
+    }
+  }
+}
